@@ -1,7 +1,11 @@
 package main
 
 import (
+	"bytes"
+	"encoding/binary"
 	"fmt"
+	"math"
+	"syscall"
 	"time"
 	"vbz/audioCapture"
 	"vbz/bpm"
@@ -33,6 +37,80 @@ type VBZ struct {
 
 const SampleRate float64 = 10000
 
+type InputEvent struct {
+	Sec   int64
+	Usec  int64
+	Type  uint16
+	Code  uint16
+	Value int32
+}
+
+func keeb(vbz VBZ) {
+	devname := "/dev/input/event26"
+	fd, err := syscall.Open(devname, syscall.O_RDONLY, 0644)
+	if err != nil {
+		panic(err)
+	}
+
+	var evt InputEvent
+
+	epfd, err := syscall.EpollCreate1(0)
+	if err != nil {
+		fmt.Println("Error creating epoll:", err)
+		return
+	}
+	defer syscall.Close(epfd)
+
+	ev := &syscall.EpollEvent{
+		Events: syscall.EPOLLIN,
+		Fd:     int32(fd),
+	}
+	err = syscall.EpollCtl(epfd, syscall.EPOLL_CTL_ADD, fd, ev)
+	if err != nil {
+		fmt.Println("Error adding fd to epoll:", err)
+		return
+	}
+
+	var data []byte = make([]byte, 24*64) // 64 input events (sizeof(input_event) == 24)
+
+	println("connected")
+
+	hue := hues.InitHues()
+
+	lastUp := time.Now()
+
+	for {
+		epollEvents := make([]syscall.EpollEvent, 1)
+		n, err := syscall.EpollWait(epfd, epollEvents, 10)
+
+		hueRate := 0.008
+		if since := time.Since(lastUp); since > time.Millisecond*20 {
+			o := math.Max(1-(float64(since.Milliseconds())/500), 0)
+			fmt.Println(o)
+
+			vbz.led.SetVibe(hue, o)
+			hueRate = o/50
+		}
+
+		if n > 0 {
+			_, err = syscall.Read(fd, data)
+
+			reader := bytes.NewReader(data[0:24])
+
+			err = binary.Read(reader, binary.LittleEndian, &evt)
+			if err != nil {
+				panic("binary.Read Error:" + err.Error())
+			}
+
+			// fmt.Println("red", evt)
+
+			vbz.led.SetVibe(hue, 0.1)
+			hue.UpdateHues(hueRate, 1)
+			lastUp = time.Now()
+		}
+	}
+}
+
 func main() {
 	vbz, err := initVBZ()
 	if err != nil {
@@ -43,12 +121,24 @@ func main() {
 		return
 	}
 
-	vbz.audio.StartDev()
+	// vbz.audio.StartDev()
 
-	*vbz.p = *tea.NewProgram(vbz, tea.WithAltScreen(), tea.WithMouseCellMotion())
-	if _, err := vbz.p.Run(); err != nil {
-		fmt.Println(err)
-		return
+	go keeb(vbz)
+
+	select {}
+	// *vbz.p = *tea.NewProgram(vbz, tea.WithAltScreen(), tea.WithMouseCellMotion())
+	// if _, err := vbz.p.Run(); err != nil {
+	// 	fmt.Println(err)
+	// 	return
+	// }
+
+	vbz.audio.Dev.Uninit()
+	if vbz.led.Conn != nil {
+		vbz.led.Conn.Close()
+	}
+	if vbz.audio.Ctx != nil {
+		_ = vbz.audio.Ctx.Uninit()
+		vbz.audio.Ctx.Free()
 	}
 
 	vbz.audio.Dev.Uninit()
