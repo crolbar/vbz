@@ -66,7 +66,8 @@ func (c *ORGBConn) GetController(devId int) (Controller, error) {
 func (c *ORGBConn) UpdateLEDS(devId int, colors []RGBColor) error {
 	var (
 		numColors = len(colors)
-		size      = 2 + // num colors
+		size = 4 + // data size
+			2 + // num colors
 			(4 * numColors) // colors
 
 		colorsBuf bytes.Buffer
